@@ -300,6 +300,11 @@ def main():
     source = os.environ['GITHUB_REPOSITORY']
     version = os.environ['BLOOM_VERSION']
     distros = validate_inputs(repository, release_repository, version, os.environ['BLOOM_DISTROS'])
+    if 'kilted' in distros:
+        print('::warning::ROS 2 Kilted has reached end-of-life. Skipping the kilted bloom release.', flush=True)
+        distros.remove('kilted')
+        if not distros:
+            return
     release = api(f'repos/{source}/releases/tags/{version}')
     if release['draft'] or release['prerelease']:
         raise ValueError('A published stable GitHub Release is required')

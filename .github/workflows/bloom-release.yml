@@ -17,7 +17,7 @@ on:
         type: string
       distros:
         description: Whitespace-separated existing bloom tracks, processed sequentially
-        default: humble jazzy kilted lyrical rolling
+        default: humble jazzy lyrical rolling
         type: string
       git_user_name:
         description: Git identity used for commits and DCO sign-off

@@ -237,7 +237,9 @@ already onboarded to bloom. It releases the **calling repository's published
 `ros/rosdistro`. It does not merge those PRs or wait for build farm / apt sync.
 The shared GitHub Release workflow remains independent; callers opt into bloom.
 
-Tracks run sequentially, with `humble jazzy kilted lyrical rolling` as the default.
+Tracks run sequentially, with `humble jazzy lyrical rolling` as the default.
+If `distros` includes `kilted`, the workflow emits an end-of-life warning,
+skips that track, and continues with any other selected tracks.
 The workflow temporarily pins each track's `version` and `release_tag` to the
 requested release, then restores those settings while preserving bloom's release
 revision. Track upstream URLs must identify the calling repository. All source
@@ -253,7 +255,7 @@ this workflow does not establish compatibility or replace distro build tests.
 | `repository` | Required | Repository key in rosdistro, e.g. `dynamixel_sdk` |
 | `release_repository` | Required | Existing GitHub `owner/repository`, e.g. `ros2-gbp/dynamixel_sdk-release` |
 | `version` | Required | Published stable release tag, strictly `X.Y.Z` |
-| `distros` | `humble jazzy kilted lyrical rolling` | Whitespace-separated existing track names |
+| `distros` | `humble jazzy lyrical rolling` | Whitespace-separated existing track names |
 | `git_user_name` | Required | Git committer name and DCO identity |
 | `git_user_email` | Required | Verified email associated with the signing key |
 | `signing_key_fingerprint` | Required | Full 40-character GPG fingerprint registered on GitHub |
@@ -337,7 +339,7 @@ on:
         type: string
       distros:
         description: Tracks to release or retry
-        default: humble jazzy kilted lyrical rolling
+        default: humble jazzy lyrical rolling
         required: true
         type: string
 permissions:

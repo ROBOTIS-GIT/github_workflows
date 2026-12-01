@@ -211,12 +211,34 @@ class BloomReleaseTest(unittest.TestCase):
     def test_workflow_contract_and_shell_syntax(self):
         workflow = yaml.load((ROOT / '.github/workflows/bloom-release.yml').read_text(), Loader=yaml.BaseLoader)
         call = workflow['on']['workflow_call']
-        self.assertEqual(call['inputs']['distros']['default'], 'humble jazzy kilted lyrical rolling')
+        self.assertEqual(call['inputs']['distros']['default'], 'humble jazzy lyrical rolling')
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         self.assertEqual(workflow['jobs']['bloom']['concurrency']['cancel-in-progress'], 'false')
         for step in workflow['jobs']['bloom']['steps']:
             if 'run' in step:
                 subprocess.run(['bash', '-n'], input=step['run'], text=True, check=True)
+
+    def test_kilted_is_skipped_while_other_tracks_release(self):
+        for distros, expected in [('humble\nkilted\tjazzy', ['humble', 'jazzy']), ('kilted', [])]:
+            with self.subTest(distros=distros), tempfile.TemporaryDirectory() as temporary:
+                env = {'BLOOM_REPOSITORY': 'sdk', 'BLOOM_RELEASE_REPOSITORY': 'org/sdk-release',
+                       'GITHUB_REPOSITORY': 'org/sdk', 'BLOOM_VERSION': '4.1.0',
+                       'BLOOM_DISTROS': distros, 'GH_TOKEN': 'fixture-token',
+                       'GITHUB_STEP_SUMMARY': str(Path(temporary) / 'summary')}
+                api_responses = [{'draft': False, 'prerelease': False}, {'login': 'fixture'},
+                                 {'parent': {'full_name': 'ros/rosdistro'}}]
+                fake_packages = SimpleNamespace(find_packages=lambda path: {'sdk': SimpleNamespace(version='4.1.0')})
+                with patch.dict(os.environ, env), \
+                     patch.dict(sys.modules, {'catkin_pkg': ModuleType('catkin_pkg'), 'catkin_pkg.packages': fake_packages}), \
+                     patch.object(Path, 'home', return_value=Path(temporary)), \
+                     patch.object(bloom, 'api', side_effect=api_responses) as api, \
+                     patch.object(bloom, 'run'), patch.object(bloom, 'release_one', return_value='PR created') as release, \
+                     redirect_stdout(io.StringIO()) as log:
+                    bloom.main()
+                self.assertEqual([call.args[5] for call in release.call_args_list], expected)
+                self.assertIn('::warning::ROS 2 Kilted has reached end-of-life', log.getvalue())
+                if not expected:
+                    api.assert_not_called()
 
 
 if __name__ == '__main__':
