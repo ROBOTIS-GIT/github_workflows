@@ -1,4 +1,4 @@
-"""Exercise the reusable workflow without a ROS installation or a GitHub runner."""
+"""Exercise the action and reusable workflow without a ROS installation or a GitHub runner."""
 import json
 import os
 from pathlib import Path
@@ -9,7 +9,9 @@ import unittest
 import yaml
 
 
-WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/clang-tidy.yml'
+ROOT = Path(__file__).resolve().parents[1]
+ACTION = ROOT / 'clang-tidy'
+WORKFLOW = ROOT / '.github/workflows/clang-tidy.yml'
 
 
 class ClangTidyTest(unittest.TestCase):
@@ -18,20 +20,20 @@ class ClangTidyTest(unittest.TestCase):
         self.inputs = workflow[True]['workflow_call']['inputs']
         self.job = workflow['jobs']['analyze']
         self.steps = self.job['steps']
-        self.script = self.steps[-1]['run']
+        self.action = yaml.safe_load((ACTION / 'action.yml').read_text())
+        self.action_steps = self.action['runs']['steps']
+        self.script = self.action_steps[-1]['run']
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.repo = self.root / 'src/repo'
+        self.workspace = self.root / 'ros_ws'
+        self.repo = self.workspace / 'src/repo'
         self.repo.mkdir(parents=True)
-        self.build = self.root / 'build'
+        self.build = self.workspace / 'build'
         self.build.mkdir()
         self.database = self.build / 'compile_commands.json'
-        self.database.write_text(json.dumps([
-            {'directory': str(self.build), 'file': '../' + path, 'command': 'c++ -c ' + path}
-            for path in ('src/repo/main.cpp', 'src/repo/other.cpp', 'src/repo/third_party/lib.cpp',
-                         'src/deps/sdk.cpp', 'build/generated.cpp', 'src/repo/driver.c')
-        ]))
+        self.write_commands()
+
         self.tool('git', """
 case " $* " in
   *" --name-only "*) printf '%s\\0' "$CHANGED" ;;
@@ -43,6 +45,14 @@ printf '%s\\n' "$@"
 exit "${TIDY_STATUS:-0}"
 """)
 
+    def write_commands(self):
+        prefix = self.repo.relative_to(self.workspace)
+        self.database.write_text(json.dumps([
+            {'directory': str(self.build), 'file': '../' + path, 'command': 'c++ -c ' + path}
+            for path in (f'{prefix}/main.cpp', f'{prefix}/other.cpp', f'{prefix}/third_party/lib.cpp',
+                         'src/deps/sdk.cpp', 'build/generated.cpp', f'{prefix}/driver.c')
+        ]))
+
     def tool(self, name, script):
         path = self.root / name
         path.write_text('#!/bin/bash\n' + script)
@@ -50,6 +60,8 @@ exit "${TIDY_STATUS:-0}"
 
     def analyze(self, **overrides):
         env = dict(os.environ, PATH=str(self.root) + ':' + os.environ['PATH'],
+                   GITHUB_WORKSPACE=str(self.root), GITHUB_ACTION_PATH=str(ACTION),
+                   TIDY_WORKSPACE='ros_ws', SOURCE_DIR='src/repo',
                    CHECKS='-*,cppcoreguidelines-owning-memory', WARNINGS_AS_ERRORS='*',
                    BASE_SHA='base', CHANGED='main.cpp',
                    HUNKS='@@ -2 +2 @@\n@@ -6,0 +7,3 @@ function\n@@ -10,2 +12,0 @@')
@@ -67,8 +79,18 @@ exit "${TIDY_STATUS:-0}"
         self.assertIn("inputs.merge_only && github.event.action == 'closed' && "
                       "github.event.pull_request.merged == true", self.job['if'])
 
+    def test_ros_ci_caller_enables_database_in_existing_job(self):
+        section = (ROOT / 'README.md').read_text().split('### Use the existing ROS CI build')[1]
+        build, action = yaml.safe_load(section.split('```yaml\n')[1].split('```')[0])
+        self.assertIn('-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', build['with']['extra-cmake-args'])
+        self.assertEqual(action['uses'], 'ROBOTIS-GIT/github_workflows/clang-tidy@main')
+        self.assertEqual(action['with']['workspace'],
+                         '${{ steps.' + build['id'] + '.outputs.ros-workspace-directory-name }}')
+        self.assertIn("github.base_ref == 'main'", action['if'])
+        self.assertIn("matrix.ros_distribution == 'jazzy'", action['if'])
+
     def test_default_caller_checks_open_prs(self):
-        section = (WORKFLOW.parents[2] / 'README.md').read_text().split('## clang-tidy\n')[1]
+        section = (ROOT / 'README.md').read_text().split('### Build and check in a standalone workflow')[1]
         caller = yaml.safe_load(section.split('```yaml\n')[1].split('```')[0])
         trigger = caller[True]['pull_request']
         self.assertEqual(trigger['branches'], [self.inputs['target_branch']['default']])
@@ -76,13 +98,50 @@ exit "${TIDY_STATUS:-0}"
         self.assertNotIn('if', caller['jobs']['clang-tidy'])
 
     def test_shell_and_checkout(self):
-        for step in self.steps:
+        for step in self.steps + self.action_steps:
             if 'run' in step:
                 subprocess.run(['bash', '-n'], input=step['run'], text=True, check=True)
         checkout = next(step for step in self.steps if 'uses' in step)
         self.assertFalse(checkout['with']['persist-credentials'])
         self.assertEqual(checkout['with']['fetch-depth'], 0)
         self.assertIn('github.event.pull_request.merge_commit_sha', checkout['with']['ref'])
+
+    def test_workflow_reuses_action_from_its_own_revision(self):
+        tools, analyze = self.steps[-2:]
+        self.assertEqual(tools['with']['repository'], '${{ job.workflow_repository }}')
+        self.assertEqual(tools['with']['ref'], '${{ job.workflow_sha }}')
+        self.assertFalse(tools['with']['persist-credentials'])
+        self.assertEqual(analyze['uses'], './' + tools['with']['path'] + '/clang-tidy')
+        self.assertEqual(analyze['with']['workspace'], '.')
+        self.assertEqual(analyze['with']['source_dir'], 'src/repo')
+        self.assertEqual(self.action['runs']['using'], 'composite')
+        for key in ('checks', 'changed_lines_only', 'warnings_as_errors'):
+            self.assertEqual(analyze['with'][key], '${{ inputs.' + key + ' }}')
+            self.assertEqual(str(self.inputs[key]['default']).lower(),
+                             self.action['inputs'][key]['default'].lower())
+
+    def test_ros_ci_workspace_reuses_build(self):
+        self.repo = self.workspace / 'src/abc123/robot'
+        self.repo.mkdir(parents=True)
+        (self.workspace / 'package.repo').write_text(
+            'repositories:\n  abc123/robot:\n    type: git\n')
+        self.write_commands()
+        original = self.database.read_bytes()
+        for name in ('colcon', 'cmake', 'vcs', 'rosdep', 'apt-get'):
+            self.tool(name, 'exit 42')
+        self.script = '\n'.join(step['run'] for step in self.action_steps)
+        result = self.analyze(SOURCE_DIR='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.database.read_bytes(), original)
+        self.assertIn(str(self.build), result.stdout.splitlines())
+        self.assertIn(str(self.repo / 'main.cpp'), result.stdout.splitlines())
+        self.assertNotIn('sdk.cpp', result.stdout)
+
+    def test_source_detection_fails_closed(self):
+        self.assertNotEqual(self.analyze(SOURCE_DIR='').returncode, 0)
+        for repos in ({'repo': {}, 'deps': {}}, {'..': {}}):
+            (self.workspace / 'package.repo').write_text(yaml.safe_dump({'repositories': repos}))
+            self.assertNotEqual(self.analyze(SOURCE_DIR='').returncode, 0)
 
     def test_pr_limits_sources_and_propagates_failure(self):
         result = self.analyze(TIDY_STATUS='1')

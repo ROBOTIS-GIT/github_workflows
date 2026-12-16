@@ -123,78 +123,20 @@ jobs:
               ;;
           esac
 
-      - name: Analyze the caller's C++ files
-        env:
-          BASE_SHA: ${{ inputs.changed_lines_only && github.event.pull_request.base.sha || '' }}
-          CHECKS: ${{ inputs.checks }}
-          WARNINGS_AS_ERRORS: ${{ inputs.warnings_as_errors }}
-        run: |
-          python3 <<'PY'
-          from concurrent.futures import ThreadPoolExecutor
-          import json
-          import os
-          from pathlib import Path
-          import re
-          import subprocess
+      - name: Check out the shared action at this workflow's revision
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tidy-tools
+          persist-credentials: false
+          sparse-checkout: clang-tidy
 
-          root = Path('src/repo').resolve()
-          database = Path('build/compile_commands.json')
-          if not database.is_file():
-              raise SystemExit('::error::Build produced no compile_commands.json.')
-
-          def owned(path):
-              return path.is_relative_to(root) and not set(path.relative_to(root).parts) & {
-                  'third_party', 'third-party', 'vendor', 'external', 'build', 'install', '_deps'
-              }
-
-          sources = {'.cpp', '.cc', '.cxx', '.c++', '.C'}
-          headers = {'.h', '.hh', '.hpp', '.hxx', '.ipp', '.inl', '.tpp'}
-          files = set()
-          for entry in json.loads(database.read_text()):
-              path = (Path(entry['directory']) / entry['file']).resolve()
-              if owned(path) and path.suffix in sources:
-                  files.add(path)
-          if not files:
-              raise SystemExit('::error::No C++ compile commands matched the calling repository.')
-
-          args = ['clang-tidy', '-p', 'build', '-quiet', '-checks=' + os.environ['CHECKS'],
-                  '-header-filter=^' + re.escape(str(root)) + '/',
-                  '-warnings-as-errors=' + os.environ['WARNINGS_AS_ERRORS']]
-          base = os.environ['BASE_SHA']
-          if base:
-              def diff(*options):
-                  return subprocess.check_output(
-                      ['git', '-c', f'safe.directory={root}', '--literal-pathspecs', 'diff',
-                       '--no-ext-diff', '--no-color', '--no-renames', base, 'HEAD', *options],
-                      cwd=root)
-
-              changed = {}
-              for name in diff('--name-only', '--diff-filter=AM', '-z').split(b'\0'):
-                  path = (root / os.fsdecode(name)).resolve()
-                  if not owned(path) or path.suffix not in sources | headers:
-                      continue
-                  patch = diff('-U0', '--', name)
-                  ranges = []
-                  for start, size in re.findall(rb'^@@ -[0-9,]+ \+(\d+)(?:,(\d+))? @@', patch, re.M):
-                      if size != b'0':
-                          ranges.append([int(start), int(start) + int(size or 1) - 1])
-                  if ranges:
-                      changed[path] = ranges
-              # Headers need the flags and context of their including translation units.
-              if not any(path.suffix in headers for path in changed):
-                  files.intersection_update(changed)
-              if not files:
-                  print('No changed C++ lines in the selected targets.')
-                  raise SystemExit(0)
-              filters = [{'name': str(path), 'lines': lines} for path, lines in changed.items()]
-              args.append('-line-filter=' + json.dumps(filters))
-
-          # Humble's run-clang-tidy wrapper lacks -warnings-as-errors.
-          def check(path):
-              return subprocess.call([*args, path])
-
-          print(f'C++ files to check: {len(files)}', flush=True)
-          with ThreadPoolExecutor(max_workers=2) as pool:
-              results = list(pool.map(check, sorted(files)))
-          raise SystemExit(int(any(results)))
-          PY
+      - name: Run clang-tidy
+        uses: ./tidy-tools/clang-tidy
+        with:
+          workspace: .
+          source_dir: src/repo
+          checks: ${{ inputs.checks }}
+          changed_lines_only: ${{ inputs.changed_lines_only }}
+          warnings_as_errors: ${{ inputs.warnings_as_errors }}

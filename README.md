@@ -387,6 +387,57 @@ GitHub credential access, and build farm publication require a configured caller
 
 ## clang-tidy
 
+### Use the existing ROS CI build
+
+If a job already runs `ros-tooling/action-ros-ci`, add the composite action
+to that job. It reads the compilation database and generated headers from the
+build. It installs clang-tidy if needed and runs no checkout, rosdep or build
+commands. A failed check fails the ROS CI job. If that job is already required
+on `main`, its existing merge rule covers clang-tidy too.
+
+For example, keep the current DHI job's setup steps and update its last steps
+as shown below. Give the build step an `id`, append
+`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` to any existing `extra-cmake-args`, and
+pass the workspace output to the action.
+
+```yaml
+      - name: Build and Test
+        id: ros_ci
+        uses: ros-tooling/action-ros-ci@v0.4
+        with:
+          target-ros2-distro: ${{ matrix.ros_distribution }}
+          vcs-repo-file-url: https://raw.githubusercontent.com/ROBOTIS-GIT/dynamixel_hardware_interface/main/dynamixel_hardware_interface_ci.repos
+          package-name: dynamixel_hardware_interface
+          extra-cmake-args: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Check C++ changes
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && matrix.ros_distribution == 'jazzy'
+        uses: ROBOTIS-GIT/github_workflows/clang-tidy@main
+        with:
+          workspace: ${{ steps.ros_ci.outputs.ros-workspace-directory-name }}
+```
+
+The caller controls which events, branches and matrix entries run this step.
+Use the same job so the absolute paths in the database still resolve. The
+action reads `<workspace>/package.repo` from action-ros-ci v0.3 or v0.4 to
+locate the caller under `src/`. For a custom colcon or CMake build, pass
+`source_dir` explicitly. For example, use `workspace: .` and `source_dir: .`
+when building a checkout at the workspace root with `cmake -S . -B build`.
+
+| Action input | Default | Purpose |
+| --- | --- | --- |
+| `workspace` | Required | Directory containing `build/compile_commands.json`, relative to `GITHUB_WORKSPACE` |
+| `source_dir` | From `package.repo` | Path to the caller's checkout relative to `workspace` |
+| `checks` | See `clang-tidy/action.yml` | Comma-separated check patterns |
+| `changed_lines_only` | `true` | On PRs, check added and modified lines since the merge base. The checkout needs both commits and their common history |
+| `warnings_as_errors` | `*` | Fail on matching checks. Set to `''` for a warning report |
+
+### Build and check in a standalone workflow
+
+Use the reusable workflow when the repository needs a separate build. It
+calls the same composite action at the workflow's revision. Choose one of
+these two approaches per build to avoid running it twice.
+
 By default, the shared workflow checks C++ on ROS 2 Jazzy when a pull request
 targeting `main` opens, receives new commits, or reopens. Add this caller to the
 consuming repository once the shared workflow reaches `main`.
@@ -438,7 +489,7 @@ scripts in a container.
 | `packages` | All | Space-separated package names for `colcon build --packages-up-to` |
 | `setup_script` | Empty | Bash script relative to the caller's root, e.g. `scripts/install_onnxruntime.sh` for AI Sapiens |
 | `checks` | See workflow | Select Clang analyzer, bugprone, performance, ownership and member initialization checks |
-| `changed_lines_only` | `true` | On PRs, compare the checked-out merge commit with the base commit. Set to `false` to check all selected targets |
+| `changed_lines_only` | `true` | Set to `false` to check all selected targets on PRs |
 | `warnings_as_errors` | `*` | Fail on matching checks. Use `''` to report warnings or `cppcoreguidelines-owning-memory` to enforce ownership checks alone |
 
 Omit `repos_file` and `packages` for standalone CMake. The setup script runs
@@ -446,7 +497,9 @@ before dependency resolution and the build, with the caller's root as its
 working directory. For ROS, rosdep resolves the whole source workspace even
 when `packages` limits the build.
 
-The job reads `build/compile_commands.json` and selects the caller's C++ source
+### File selection in both modes
+
+The action reads `build/compile_commands.json` and selects the caller's C++ source
 files. It skips imported packages, build output and source directories named
 `third_party`, `third-party`, `vendor`, `external`, `build`, `install` or `_deps`.
 Source-only PRs analyze the changed translation units. A changed header triggers

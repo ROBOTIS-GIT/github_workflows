@@ -1,0 +1,44 @@
+name: Check existing C++ build with clang-tidy
+description: Analyze the caller's C++ sources using the compilation database from an earlier step.
+
+inputs:
+  workspace:
+    description: Workspace containing build/compile_commands.json, relative to GITHUB_WORKSPACE
+    required: true
+  source_dir:
+    description: Source checkout relative to the workspace. Defaults to the checkout in action-ros-ci's package.repo.
+    default: ''
+  checks:
+    description: Comma-separated clang-tidy checks
+    default: '-*,clang-analyzer-*,bugprone-*,performance-*,cppcoreguidelines-owning-memory,cppcoreguidelines-pro-type-member-init'
+  changed_lines_only:
+    description: Limit pull request diagnostics to added and modified lines
+    default: 'true'
+  warnings_as_errors:
+    description: Check patterns that fail the job, or an empty string to report warnings
+    default: '*'
+
+runs:
+  using: composite
+  steps:
+    - name: Install clang-tidy if missing
+      shell: bash
+      run: |
+        if ! command -v clang-tidy >/dev/null; then
+          elevate=()
+          if (( EUID != 0 )); then
+            elevate=(sudo)
+          fi
+          "${elevate[@]}" apt-get update
+          "${elevate[@]}" apt-get install -y --no-install-recommends clang-tidy
+        fi
+
+    - name: Analyze the caller's C++ files
+      shell: bash
+      env:
+        TIDY_WORKSPACE: ${{ inputs.workspace }}
+        SOURCE_DIR: ${{ inputs.source_dir }}
+        BASE_SHA: ${{ inputs.changed_lines_only == 'true' && github.event.pull_request.base.sha || '' }}
+        CHECKS: ${{ inputs.checks }}
+        WARNINGS_AS_ERRORS: ${{ inputs.warnings_as_errors }}
+      run: python3 "$GITHUB_ACTION_PATH/run_clang_tidy.py"
