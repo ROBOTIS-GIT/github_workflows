@@ -1,0 +1,200 @@
+name: Reusable clang-tidy
+
+on:
+  workflow_call:
+    inputs:
+      ros_distro:
+        description: ROS 2 distribution for colcon (humble, jazzy, or lyrical)
+        type: string
+        default: jazzy
+      target_branch:
+        description: Base branch for pull requests
+        type: string
+        default: main
+      merge_only:
+        description: Wait until a pull request merges before running the check
+        type: boolean
+        default: false
+      build_system:
+        description: Use colcon for ROS 2 or cmake for a standalone project
+        type: string
+        default: colcon
+      repos_file:
+        description: Optional .repos file in the calling repository for vcs import
+        type: string
+      packages:
+        description: Space-separated ROS packages to build with their dependencies
+        type: string
+      setup_script:
+        description: Optional Bash script in the caller to install extra build dependencies
+        type: string
+      checks:
+        description: Comma-separated clang-tidy checks
+        type: string
+        default: '-*,clang-analyzer-*,bugprone-*,performance-*,cppcoreguidelines-owning-memory,cppcoreguidelines-pro-type-member-init'
+      changed_lines_only:
+        description: Limit pull request diagnostics to added and modified lines
+        type: boolean
+        default: true
+      warnings_as_errors:
+        description: Check patterns that fail the job, or an empty string to report warnings
+        type: string
+        default: '*'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: clang-tidy
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.base.ref == inputs.target_branch &&
+       ((!inputs.merge_only && github.event.action != 'closed') ||
+        (inputs.merge_only && github.event.action == 'closed' && github.event.pull_request.merged == true)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ${{ inputs.build_system == 'cmake' && 'ubuntu:24.04' || format('ros:{0}-ros-base', inputs.ros_distro) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools and clang-tidy
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git ca-certificates python3 clang-tidy cmake build-essential curl unzip
+
+      - uses: actions/checkout@v4
+        with:
+          path: src/repo
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || github.sha }}
+          # A rebase merge can put the original base several commits behind HEAD.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install project dependencies
+        if: inputs.setup_script != ''
+        working-directory: src/repo
+        env:
+          SETUP_SCRIPT: ${{ inputs.setup_script }}
+        run: bash -e "./$SETUP_SCRIPT"
+
+      - name: Build and export compile commands
+        env:
+          BUILD_SYSTEM: ${{ inputs.build_system }}
+          REPOS_FILE: ${{ inputs.repos_file }}
+          PACKAGES: ${{ inputs.packages }}
+          CMAKE_BUILD_PARALLEL_LEVEL: 2
+        run: |
+          case "$BUILD_SYSTEM" in
+            colcon)
+              # The official ROS image sets ROS_DISTRO.
+              # shellcheck source=/dev/null
+              source "/opt/ros/$ROS_DISTRO/setup.bash"
+              if [[ -n "$REPOS_FILE" ]]; then
+                mkdir -p src/deps
+                vcs import src/deps < "src/repo/$REPOS_FILE"
+              fi
+              rosdep update --rosdistro "$ROS_DISTRO"
+              rosdep install --from-paths src --ignore-src --rosdistro "$ROS_DISTRO" -y
+              selection=()
+              if [[ -n "$PACKAGES" ]]; then
+                read -ra names <<< "$PACKAGES"
+                selection=(--packages-up-to "${names[@]}")
+              fi
+              colcon build --executor sequential "${selection[@]}" \
+                --cmake-args -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+              ;;
+            cmake)
+              if [[ -n "$REPOS_FILE" || -n "$PACKAGES" ]]; then
+                echo "::error::repos_file and packages require colcon."
+                exit 1
+              fi
+              cmake -S src/repo -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+              cmake --build build
+              ;;
+            *)
+              echo "::error::Choose colcon or cmake for build_system."
+              exit 1
+              ;;
+          esac
+
+      - name: Analyze the caller's C++ files
+        env:
+          BASE_SHA: ${{ inputs.changed_lines_only && github.event.pull_request.base.sha || '' }}
+          CHECKS: ${{ inputs.checks }}
+          WARNINGS_AS_ERRORS: ${{ inputs.warnings_as_errors }}
+        run: |
+          python3 <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          root = Path('src/repo').resolve()
+          database = Path('build/compile_commands.json')
+          if not database.is_file():
+              raise SystemExit('::error::Build produced no compile_commands.json.')
+
+          def owned(path):
+              return path.is_relative_to(root) and not set(path.relative_to(root).parts) & {
+                  'third_party', 'third-party', 'vendor', 'external', 'build', 'install', '_deps'
+              }
+
+          sources = {'.cpp', '.cc', '.cxx', '.c++', '.C'}
+          headers = {'.h', '.hh', '.hpp', '.hxx', '.ipp', '.inl', '.tpp'}
+          files = set()
+          for entry in json.loads(database.read_text()):
+              path = (Path(entry['directory']) / entry['file']).resolve()
+              if owned(path) and path.suffix in sources:
+                  files.add(path)
+          if not files:
+              raise SystemExit('::error::No C++ compile commands matched the calling repository.')
+
+          args = ['clang-tidy', '-p', 'build', '-quiet', '-checks=' + os.environ['CHECKS'],
+                  '-header-filter=^' + re.escape(str(root)) + '/',
+                  '-warnings-as-errors=' + os.environ['WARNINGS_AS_ERRORS']]
+          base = os.environ['BASE_SHA']
+          if base:
+              def diff(*options):
+                  return subprocess.check_output(
+                      ['git', '-c', f'safe.directory={root}', '--literal-pathspecs', 'diff',
+                       '--no-ext-diff', '--no-color', '--no-renames', base, 'HEAD', *options],
+                      cwd=root)
+
+              changed = {}
+              for name in diff('--name-only', '--diff-filter=AM', '-z').split(b'\0'):
+                  path = (root / os.fsdecode(name)).resolve()
+                  if not owned(path) or path.suffix not in sources | headers:
+                      continue
+                  patch = diff('-U0', '--', name)
+                  ranges = []
+                  for start, size in re.findall(rb'^@@ -[0-9,]+ \+(\d+)(?:,(\d+))? @@', patch, re.M):
+                      if size != b'0':
+                          ranges.append([int(start), int(start) + int(size or 1) - 1])
+                  if ranges:
+                      changed[path] = ranges
+              # Headers need the flags and context of their including translation units.
+              if not any(path.suffix in headers for path in changed):
+                  files.intersection_update(changed)
+              if not files:
+                  print('No changed C++ lines in the selected targets.')
+                  raise SystemExit(0)
+              filters = [{'name': str(path), 'lines': lines} for path, lines in changed.items()]
+              args.append('-line-filter=' + json.dumps(filters))
+
+          # Humble's run-clang-tidy wrapper lacks -warnings-as-errors.
+          def check(path):
+              return subprocess.call([*args, path])
+
+          print(f'C++ files to check: {len(files)}', flush=True)
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              results = list(pool.map(check, sorted(files)))
+          raise SystemExit(int(any(results)))
+          PY

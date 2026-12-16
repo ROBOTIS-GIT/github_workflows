@@ -384,3 +384,76 @@ caller to recover a skipped version.
 Local checks: `python3 -m unittest discover -s tests -v` (PyYAML and jq required).
 These verify planning, YAML/shell structure and push guards; live bloom generation,
 GitHub credential access, and build farm publication require a configured caller.
+
+## clang-tidy
+
+By default, the shared workflow checks C++ on ROS 2 Jazzy when a pull request
+targeting `main` opens, receives new commits, or reopens. Add this caller to the
+consuming repository once the shared workflow reaches `main`.
+
+```yaml
+name: C++ checks
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  clang-tidy:
+    uses: ROBOTIS-GIT/github_workflows/.github/workflows/clang-tidy.yml@main
+```
+
+After the first run, mark the clang-tidy check as required in the target
+branch's ruleset to block merges when it fails. The default caller skips
+closed PRs, including merges.
+
+To run only after a merge, set `merge_only: true` and change the caller's
+event types to `[closed]`. The shared job skips PRs closed without merging.
+
+For `dynamixel_hardware_interface`, add the following inputs to the caller job
+to import the SDK and message packages.
+
+```yaml
+    with:
+      repos_file: dynamixel_hardware_interface_ci.repos
+      packages: dynamixel_hardware_interface
+```
+
+The selected ROS image supplies its distribution's default clang-tidy version.
+To check another branch, change both `branches` in the caller and `target_branch`.
+An explicit `workflow_dispatch` caller can run a full check manually. Keep
+permissions read-only and pass no secrets. The job runs the caller's build
+scripts in a container.
+
+| Input | Default | Purpose |
+| --- | --- | --- |
+| `ros_distro` | `jazzy` | Select `humble`, `jazzy` or `lyrical` for colcon |
+| `target_branch` | `main` | Match the PR's base branch |
+| `merge_only` | `false` | Set to `true` to check merged PRs only |
+| `build_system` | `colcon` | Choose ROS 2 or standalone `cmake` on Ubuntu 24.04 |
+| `repos_file` | Empty | Import public dependencies from a caller-relative vcstool manifest before rosdep runs |
+| `packages` | All | Space-separated package names for `colcon build --packages-up-to` |
+| `setup_script` | Empty | Bash script relative to the caller's root, e.g. `scripts/install_onnxruntime.sh` for AI Sapiens |
+| `checks` | See workflow | Select Clang analyzer, bugprone, performance, ownership and member initialization checks |
+| `changed_lines_only` | `true` | On PRs, compare the checked-out merge commit with the base commit. Set to `false` to check all selected targets |
+| `warnings_as_errors` | `*` | Fail on matching checks. Use `''` to report warnings or `cppcoreguidelines-owning-memory` to enforce ownership checks alone |
+
+Omit `repos_file` and `packages` for standalone CMake. The setup script runs
+before dependency resolution and the build, with the caller's root as its
+working directory. For ROS, rosdep resolves the whole source workspace even
+when `packages` limits the build.
+
+The job reads `build/compile_commands.json` and selects the caller's C++ source
+files. It skips imported packages, build output and source directories named
+`third_party`, `third-party`, `vendor`, `external`, `build`, `install` or `_deps`.
+Source-only PRs analyze the changed translation units. A changed header triggers
+analysis of all selected translation units so the compiler sees it in context.
+Only headers included by those targets can produce diagnostics.
+
+The PR filter uses line locations. It can miss a new problem reported on an
+unchanged line. Run a full check periodically to cover those cases. Clang's
+warning count includes suppressed diagnostics, so use the displayed findings
+and job status to evaluate the result.
