@@ -1,0 +1,115 @@
+name: Reusable ROS CI
+
+on:
+  workflow_call:
+    inputs:
+      # For four builds and one clang-tidy run, set only this input to
+      # '["humble", "jazzy", "lyrical", "rolling"]'.
+      ros_distros:
+        description: JSON array of ROS 2 distributions to build and test
+        type: string
+        default: '["jazzy"]'
+      packages:
+        description: Package names separated by whitespace. Leave empty for all packages.
+        type: string
+      repos_file:
+        description: Optional .repos file relative to the caller's root
+        type: string
+      rosdep_skip_keys:
+        description: Space-separated keys to skip during rosdep installation and checks
+        type: string
+      setup_script:
+        description: Optional Bash script relative to the caller's root
+        type: string
+      clang_tidy_distro:
+        description: Run clang-tidy only for this distribution. Leave empty to disable it.
+        type: string
+        default: jazzy
+      clang_tidy_target_branch:
+        description: Run clang-tidy on pull requests targeting this branch
+        type: string
+        default: main
+      changed_lines_only:
+        description: Limit clang-tidy diagnostics to added and modified lines
+        type: boolean
+        default: true
+      warnings_as_errors:
+        description: clang-tidy check patterns that fail the job, or an empty string to report warnings
+        type: string
+        default: '*'
+
+permissions:
+  contents: read
+
+jobs:
+  ROS_CI:
+    name: ROS_CI (${{ matrix.ros_distro }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ros_distro: ${{ fromJSON(inputs.ros_distros) }}
+    container:
+      image: >-
+        ${{ format('ubuntu:{0}', fromJSON('{"humble":"jammy","jazzy":"noble","lyrical":"resolute","rolling":"resolute"}')[matrix.ros_distro]) }}
+    env:
+      RUN_CLANG_TIDY: >-
+        ${{ matrix.ros_distro == inputs.clang_tidy_distro &&
+            github.event_name == 'pull_request' && github.event.action != 'closed' &&
+            github.base_ref == inputs.clang_tidy_target_branch }}
+    steps:
+      - name: Set up ROS 2
+        uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: ${{ matrix.ros_distro }}
+          use-ros2-testing: ${{ matrix.ros_distro == 'rolling' }}
+
+      # action-ros-ci creates its own checkout under ros_ws.
+      - name: Check out project setup files
+        if: inputs.setup_script != '' || inputs.repos_file != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: caller
+          persist-credentials: false
+
+      - name: Install project dependencies
+        if: inputs.setup_script != ''
+        shell: bash
+        working-directory: caller
+        env:
+          SETUP_SCRIPT: ${{ inputs.setup_script }}
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates unzip
+          bash -e "./$SETUP_SCRIPT"
+
+      - name: Build and test
+        id: ros_ci
+        uses: ros-tooling/action-ros-ci@v0.4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          target-ros2-distro: ${{ matrix.ros_distro }}
+          package-name: ${{ inputs.packages }}
+          vcs-repo-file-url: ${{ inputs.repos_file && format('caller/{0}', inputs.repos_file) || '' }}
+          rosdep-skip-keys: ${{ inputs.rosdep_skip_keys }}
+          rosdep-check: true
+          extra-cmake-args: ${{ env.RUN_CLANG_TIDY == 'true' && '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON' || '' }}
+
+      - name: Check out the shared action at this workflow's revision
+        if: env.RUN_CLANG_TIDY == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tidy-tools
+          persist-credentials: false
+          sparse-checkout: clang-tidy
+
+      - name: Run clang-tidy
+        if: env.RUN_CLANG_TIDY == 'true'
+        uses: ./tidy-tools/clang-tidy
+        with:
+          workspace: ${{ steps.ros_ci.outputs.ros-workspace-directory-name }}
+          changed_lines_only: ${{ inputs.changed_lines_only }}
+          warnings_as_errors: ${{ inputs.warnings_as_errors }}
