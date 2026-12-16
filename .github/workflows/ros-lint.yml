@@ -1,0 +1,62 @@
+name: Reusable ROS lint
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: Whitespace-separated ROS package names. Use '*' for all packages.
+        type: string
+        default: '*'
+
+permissions:
+  contents: read
+
+jobs:
+  ament_lint:
+    name: ament_lint (${{ matrix.linter }})
+    runs-on: ubuntu-24.04
+    container:
+      image: rostooling/setup-ros-docker:ubuntu-noble-ros-rolling-ros-base-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        linter: [cppcheck, cpplint, uncrustify, flake8, pep257, lint_cmake, xmllint, copyright]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up ROS
+        uses: ros-tooling/setup-ros@v0.7
+
+      # action-ros-lint passes package names to a shell. Resolve '*' with
+      # colcon so nested packages work regardless of the directory names.
+      - name: Select ROS packages
+        id: packages
+        shell: python3 {0}
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          import os
+          import re
+          import subprocess
+
+          available = subprocess.check_output(['colcon', 'list', '--names-only'], text=True).splitlines()
+          requested = os.environ['PACKAGES'].split()
+          selected = available if requested == ['*'] else requested
+          if not selected:
+              raise SystemExit('::error::No ROS packages selected.')
+          for name in selected:
+              if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*', name) or name not in available:
+                  raise SystemExit(f'::error::Invalid or unknown ROS package {name!r}.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('names=' + ' '.join(selected), file=output)
+
+      - name: Run ${{ matrix.linter }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        env:
+          AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS: '1'
+        with:
+          distribution: rolling
+          linter: ${{ matrix.linter }}
+          package-name: ${{ steps.packages.outputs.names }}
