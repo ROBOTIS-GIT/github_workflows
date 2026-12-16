@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   ament_lint:
-    name: ament_lint (${{ matrix.linter }})
+    name: ${{ matrix.linter }}
     runs-on: ubuntu-24.04
     container:
       image: rostooling/setup-ros-docker:ubuntu-noble-ros-rolling-ros-base-latest

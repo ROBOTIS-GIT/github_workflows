@@ -43,7 +43,10 @@ permissions:
 
 jobs:
   ROS_CI:
-    name: ROS_CI (${{ matrix.ros_distro }})
+    name: >-
+      ${{ matrix.ros_distro == inputs.clang_tidy_distro
+          && 'Build, Test & Static Analysis'
+          || 'Build & Test' }} (${{ matrix.ros_distro }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
