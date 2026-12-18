@@ -13,14 +13,10 @@ permissions:
 
 jobs:
   ament_lint:
-    name: ${{ matrix.linter }}
+    name: Code Quality
     runs-on: ubuntu-24.04
     container:
       image: rostooling/setup-ros-docker:ubuntu-noble-ros-rolling-ros-base-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        linter: [cppcheck, cpplint, uncrustify, flake8, pep257, lint_cmake, xmllint, copyright]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,11 +48,68 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               print('names=' + ' '.join(selected), file=output)
 
-      - name: Run ${{ matrix.linter }}
+      # Keep running after a lint failure, but skip the checks if setup failed or the job was cancelled.
+      - name: Run cppcheck
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         env:
           AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS: '1'
         with:
           distribution: rolling
-          linter: ${{ matrix.linter }}
+          linter: cppcheck
+          package-name: ${{ steps.packages.outputs.names }}
+
+      - name: Run cpplint
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        with:
+          distribution: rolling
+          linter: cpplint
+          package-name: ${{ steps.packages.outputs.names }}
+
+      - name: Run uncrustify
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        with:
+          distribution: rolling
+          linter: uncrustify
+          package-name: ${{ steps.packages.outputs.names }}
+
+      - name: Run flake8
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        with:
+          distribution: rolling
+          linter: flake8
+          package-name: ${{ steps.packages.outputs.names }}
+
+      - name: Run pep257
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        with:
+          distribution: rolling
+          linter: pep257
+          package-name: ${{ steps.packages.outputs.names }}
+
+      - name: Run lint_cmake
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        with:
+          distribution: rolling
+          linter: lint_cmake
+          package-name: ${{ steps.packages.outputs.names }}
+
+      - name: Run xmllint
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        with:
+          distribution: rolling
+          linter: xmllint
+          package-name: ${{ steps.packages.outputs.names }}
+
+      - name: Run copyright
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
+        with:
+          distribution: rolling
+          linter: copyright
           package-name: ${{ steps.packages.outputs.names }}
