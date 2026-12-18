@@ -385,6 +385,25 @@ Local checks: `python3 -m unittest discover -s tests -v` (PyYAML and jq required
 These verify planning, YAML/shell structure and push guards; live bloom generation,
 GitHub credential access, and build farm publication require a configured caller.
 
+## ROS lint
+
+`.github/workflows/ros-lint.yml` runs a single `Code Quality` job. The
+`packages` input accepts space-separated ROS package names and defaults to
+`*` for all packages.
+
+The job always runs copyright after package selection succeeds. It runs each
+of the other checks when at least one selected package has a matching file.
+
+| Files | Checks |
+| --- | --- |
+| `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx` | cppcheck, cpplint, uncrustify |
+| `.py` | flake8, pep257 |
+| `CMakeLists.txt`, `.cmake`, `.cmake.in` | lint_cmake |
+| `.xml`, including `package.xml` | xmllint |
+
+An interface package with only message definitions, `CMakeLists.txt` and
+`package.xml` runs lint_cmake, xmllint and copyright.
+
 ## clang-tidy
 
 ### Use the existing ROS CI build

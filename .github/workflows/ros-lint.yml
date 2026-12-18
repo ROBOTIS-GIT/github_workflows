@@ -37,6 +37,15 @@ jobs:
           import re
           import subprocess
 
+          def package_files(path):
+              # Skip directories that ament ignores.
+              for _, dirs, files in os.walk(path):
+                  if 'AMENT_IGNORE' in dirs or 'AMENT_IGNORE' in files:
+                      dirs.clear()
+                      continue
+                  dirs[:] = [d for d in dirs if not d.startswith(('.', '_'))]
+                  yield from files
+
           available = subprocess.check_output(['colcon', 'list', '--names-only'], text=True).splitlines()
           requested = os.environ['PACKAGES'].split()
           selected = available if requested == ['*'] else requested
@@ -45,11 +54,33 @@ jobs:
           for name in selected:
               if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*', name) or name not in available:
                   raise SystemExit(f'::error::Invalid or unknown ROS package {name!r}.')
+          paths = subprocess.check_output(
+              ['colcon', 'list', '--paths-only', '--packages-select', *selected], text=True
+          ).splitlines()
+          if not paths:
+              raise SystemExit('::error::No paths found for the selected ROS packages.')
+          cpp_extensions = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx'}
+          found = {'cpp': False, 'python': False, 'cmake': False, 'xml': False}
+          for path in paths:
+              for filename in package_files(path):
+                  ext = os.path.splitext(filename)[1]
+                  if ext in cpp_extensions:
+                      found['cpp'] = True
+                  elif ext == '.py':
+                      found['python'] = True
+                  elif ext == '.xml':
+                      found['xml'] = True
+                  elif filename.lower() == 'cmakelists.txt' or filename.lower().endswith(('.cmake', '.cmake.in')):
+                      found['cmake'] = True
+
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               print('names=' + ' '.join(selected), file=output)
+              for kind, present in found.items():
+                  print(f'has_{kind}={str(present).lower()}', file=output)
 
       # Keep running after a lint failure, but skip the checks if setup failed or the job was cancelled.
       - name: Run cppcheck
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && steps.packages.outputs.has_cpp == 'true' }}
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         env:
           AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS: '1'
@@ -59,7 +90,7 @@ jobs:
           package-name: ${{ steps.packages.outputs.names }}
 
       - name: Run cpplint
-        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && steps.packages.outputs.has_cpp == 'true' }}
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         with:
           distribution: rolling
@@ -67,7 +98,7 @@ jobs:
           package-name: ${{ steps.packages.outputs.names }}
 
       - name: Run uncrustify
-        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && steps.packages.outputs.has_cpp == 'true' }}
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         with:
           distribution: rolling
@@ -75,7 +106,7 @@ jobs:
           package-name: ${{ steps.packages.outputs.names }}
 
       - name: Run flake8
-        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && steps.packages.outputs.has_python == 'true' }}
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         with:
           distribution: rolling
@@ -83,7 +114,7 @@ jobs:
           package-name: ${{ steps.packages.outputs.names }}
 
       - name: Run pep257
-        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && steps.packages.outputs.has_python == 'true' }}
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         with:
           distribution: rolling
@@ -91,7 +122,7 @@ jobs:
           package-name: ${{ steps.packages.outputs.names }}
 
       - name: Run lint_cmake
-        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && steps.packages.outputs.has_cmake == 'true' }}
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         with:
           distribution: rolling
@@ -99,7 +130,7 @@ jobs:
           package-name: ${{ steps.packages.outputs.names }}
 
       - name: Run xmllint
-        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && steps.packages.outputs.has_xml == 'true' }}
         uses: ros-tooling/action-ros-lint@0bab0b843f8e38cb399e43bb77c6b6fbf49281dc
         with:
           distribution: rolling
